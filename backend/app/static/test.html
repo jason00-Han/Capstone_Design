@@ -1,0 +1,119 @@
+<!-- 이 코드가 하는 일:
+
+1. /data/knu_all_buildings.csv에서 place_name 목록을 읽어서
+→ <select id="startSelect"> 드롭다운에 자동 추가
+→ 예: “강원대학교 보듬관”, “강원대학교 한빛관” 등
+
+2. 사용자가 '시작 위치 선택, 목표 거리 (km), 최대 경유지 수' 설정 후 버튼 클릭 시
+
+FastAPI의 /generate_course 엔드포인트로 JSON 요청 전송:
+
+{
+  "start_name": "강원대학교 보듬관",
+  "distance_km": 3,
+  "tolerance_km": 0.2,
+  "max_waypoints": 2
+}
+
+
+3. 서버에서 코스 계산 후 반환된 GeoJSON 좌표를
+Leaflet 지도 위에 러닝 코스로 표시합니다.
+
+-->
+
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+  <meta charset="UTF-8">
+  <title>강원대 러닝 코스 생성기</title>
+  <link rel="stylesheet" href="https://unpkg.com/leaflet/dist/leaflet.css" />
+  <script src="https://unpkg.com/leaflet/dist/leaflet.js"></script>
+  <style>
+    body { font-family: Arial, sans-serif; margin: 20px; }
+    label { margin-right: 10px; }
+    #map { height: 500px; margin-top: 20px; border-radius: 10px; }
+  </style>
+</head>
+<body>
+  <h1>🏃 강원대학교 러닝 코스 생성</h1>
+
+  <label for="startSelect">시작 위치:</label>
+  <select id="startSelect"></select>
+
+  <label for="distance">목표 거리 (km):</label>
+  <input type="number" id="distance" value="3" step="0.5">
+
+  <label for="waypoints">최대 경유지 수:</label>
+  <input type="number" id="waypoints" value="2" min="0" max="5">
+
+  <button id="generateBtn">코스 생성</button>
+
+  <div id="map"></div>
+
+    <script>
+    const map = L.map('map').setView([37.869, 127.74], 16);
+    L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png').addTo(map);
+    let polyline = null;
+    let marker = null;
+
+    // CSV 파일 로드
+    async function loadCSV() {
+      const resp = await fetch("/data/knu_all_buildings.csv");
+      const text = await resp.text();
+      return text.trim().split("\n").slice(1).map(line=>{
+        const [name, addr, lon, lat] = line.split(",");
+        return {name, lon: parseFloat(lon), lat: parseFloat(lat)};
+      });
+    }
+
+    // 시작 위치 선택 박스 채우기
+    async function init() {
+      const select = document.getElementById("startSelect");
+      const places = await loadCSV();
+      places.forEach(p => {
+        const opt = document.createElement("option");
+        opt.value = p.name;
+        opt.textContent = p.name;
+        select.appendChild(opt);
+      });
+    }
+
+    // 코스 생성 버튼 클릭
+    document.getElementById("generateBtn").addEventListener("click", async ()=>{
+      const start_name = document.getElementById("startSelect").value;
+      const distance_km = parseFloat(document.getElementById("distance").value);
+      const max_waypoints = parseInt(document.getElementById("waypoints").value);
+
+      try {
+        const resp = await fetch("/generate_course", {
+          method:"POST",
+          headers:{"Content-Type":"application/json"},
+          body: JSON.stringify({start_name, distance_km, tolerance_km:0.2, max_waypoints})
+        });
+
+        if(!resp.ok){
+          const err = await resp.json();
+          throw new Error(err.detail || "API 호출 실패");
+        }
+
+        const data = await resp.json();
+        const coords = data.course.map(([lon, lat])=>[lat, lon]);
+
+        if(polyline) map.removeLayer(polyline);
+        if(marker) map.removeLayer(marker);
+
+        polyline = L.polyline(coords,{color:"blue"}).addTo(map);
+        marker = L.marker(coords[0]).addTo(map).bindPopup(data.start_name).openPopup();
+        map.fitBounds(polyline.getBounds());
+
+        alert(`코스 생성 완료! 실제 거리: ${data.actual_distance_km} km`);
+      } catch(e){
+        alert("코스 생성 중 오류: "+e.message);
+        console.error(e);
+      }
+    });
+
+    init();
+    </script>
+</body>
+</html>
